@@ -4,6 +4,14 @@ export interface GeoCoordinates {
   accuracy: number
 }
 
+export type MobilePlatform = 'ios' | 'android' | 'desktop'
+
+export type LocationPermissionState =
+  | 'granted'
+  | 'prompt'
+  | 'denied'
+  | 'unknown'
+
 export class LocationError extends Error {
   code: 'UNSUPPORTED' | 'PERMISSION_DENIED' | 'POSITION_UNAVAILABLE' | 'TIMEOUT'
 
@@ -14,6 +22,52 @@ export class LocationError extends Error {
     super(message)
     this.name = 'LocationError'
     this.code = code
+  }
+}
+
+export function detectMobilePlatform(): MobilePlatform {
+  if (typeof navigator === 'undefined') return 'desktop'
+  const ua = navigator.userAgent || ''
+  if (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  ) {
+    return 'ios'
+  }
+  if (/Android/i.test(ua)) {
+    return 'android'
+  }
+  return 'desktop'
+}
+
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Twitter|Snapchat|TikTok/i.test(
+    ua,
+  )
+}
+
+export async function getLocationPermissionState(): Promise<LocationPermissionState> {
+  if (
+    typeof navigator === 'undefined' ||
+    !('permissions' in navigator) ||
+    typeof navigator.permissions.query !== 'function'
+  ) {
+    return 'unknown'
+  }
+  try {
+    const status = await navigator.permissions.query({ name: 'geolocation' })
+    if (
+      status.state === 'granted' ||
+      status.state === 'prompt' ||
+      status.state === 'denied'
+    ) {
+      return status.state
+    }
+    return 'unknown'
+  } catch {
+    return 'unknown'
   }
 }
 
@@ -36,7 +90,7 @@ function requestPosition(
             reject(
               new LocationError(
                 'PERMISSION_DENIED',
-                'Location access is blocked. Enable location for this browser and try again, or ask an executive for a manual check-in.',
+                'Location access is blocked for this browser.',
               ),
             )
             break
@@ -44,7 +98,7 @@ function requestPosition(
             reject(
               new LocationError(
                 'POSITION_UNAVAILABLE',
-                'Unable to determine your GPS location. Step near a window or turn on device GPS, then retry.',
+                'Unable to determine your GPS location. Turn on device GPS or step near a window, then retry.',
               ),
             )
             break
@@ -52,7 +106,7 @@ function requestPosition(
             reject(
               new LocationError(
                 'TIMEOUT',
-                'GPS location timed out. Move to an area with clearer signal and tap retry.',
+                'GPS took too long to respond. Make sure Location is turned on and tap Retry.',
               ),
             )
             break
@@ -68,7 +122,7 @@ function requestPosition(
       {
         enableHighAccuracy,
         timeout: timeoutMs,
-        maximumAge: 0,
+        maximumAge: 15000,
       },
     )
   })

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   CalendarClock,
+  ExternalLink,
   Loader2,
   MapPin,
+  Navigation,
   RefreshCw,
 } from 'lucide-react'
 import { AttendancePass } from '../components/AttendancePass'
@@ -11,7 +13,14 @@ import { BrandHeader } from '../components/BrandHeader'
 import { PinInput } from '../components/PinInput'
 import { RegistrationForm } from '../components/RegistrationForm'
 import { getOrCreateDeviceId } from '../lib/device'
-import { getCurrentLocation, type GeoCoordinates } from '../lib/location'
+import {
+  detectMobilePlatform,
+  getCurrentLocation,
+  getLocationPermissionState,
+  isInAppBrowser,
+  LocationError,
+  type GeoCoordinates,
+} from '../lib/location'
 import {
   clearStoredMemberProfile,
   getStoredAttendancePass,
@@ -29,9 +38,11 @@ import type {
 } from '../types/database'
 
 type GpsState =
-  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'needs_prompt' }
   | { status: 'loading' }
   | { status: 'ready'; coords: GeoCoordinates }
+  | { status: 'denied'; message: string }
   | { status: 'error'; message: string }
 
 export function CheckInPage() {
@@ -44,11 +55,13 @@ export function CheckInPage() {
   const [sessionLoading, setSessionLoading] = useState(isSupabaseConfigured)
   const [pass, setPass] = useState<AttendancePassData | null>(null)
   const [pin, setPin] = useState('')
-  const [gps, setGps] = useState<GpsState>({ status: 'idle' })
+  const [gps, setGps] = useState<GpsState>({ status: 'checking' })
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const submittingRef = useRef(false)
+  const platform = detectMobilePlatform()
+  const inAppBrowser = isInAppBrowser()
 
   const queryActiveSession = useCallback(async () => {
     const { data, error } = await supabase.rpc('get_active_session_status')
@@ -81,11 +94,15 @@ export function CheckInPage() {
       setGps({ status: 'ready', coords })
       return coords
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Could not read your location. Please try again.'
-      setGps({ status: 'error', message })
+      if (err instanceof LocationError && err.code === 'PERMISSION_DENIED') {
+        setGps({ status: 'denied', message: err.message })
+      } else {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Could not read your location. Please try again.'
+        setGps({ status: 'error', message })
+      }
       return null
     }
   }, [])
@@ -170,24 +187,48 @@ export function CheckInPage() {
     }
   }, [profile, activeSession, activePass])
 
-  // Pre-warm GPS automatically when returning member lands on an active session
+  // Check geolocation permission first:
+  // - If already granted, auto-warm GPS silently for 3-second returning check-in.
+  // - If not yet granted ('prompt'/'unknown'), wait for a user tap (avoids iOS Safari auto-blocks).
+  // - If denied, show clear iPhone / Android instructions immediately.
   useEffect(() => {
-    if (!profile || !activeSession || activePass || gps.status !== 'idle') return
+    if (!profile || !activeSession || activePass || gps.status !== 'checking') {
+      return
+    }
 
     let cancelled = false
-    getCurrentLocation(10000)
-      .then((coords) => {
-        if (!cancelled) setGps({ status: 'ready', coords })
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const message =
-            err instanceof Error
-              ? err.message
-              : 'Could not read your location. Please try again.'
-          setGps({ status: 'error', message })
+
+    const initLocation = async () => {
+      const perm = await getLocationPermissionState()
+      if (cancelled) return
+
+      if (perm === 'granted') {
+        try {
+          const coords = await getCurrentLocation(10000)
+          if (!cancelled) setGps({ status: 'ready', coords })
+        } catch (err) {
+          if (cancelled) return
+          if (err instanceof LocationError && err.code === 'PERMISSION_DENIED') {
+            setGps({ status: 'denied', message: err.message })
+          } else {
+            const message =
+              err instanceof Error
+                ? err.message
+                : 'Could not read your location. Please try again.'
+            setGps({ status: 'error', message })
+          }
         }
-      })
+      } else if (perm === 'denied') {
+        setGps({
+          status: 'denied',
+          message: 'Location access is blocked for this browser.',
+        })
+      } else {
+        setGps({ status: 'needs_prompt' })
+      }
+    }
+
+    void initLocation()
 
     return () => {
       cancelled = true
@@ -272,6 +313,7 @@ export function CheckInPage() {
     setProfile(saved)
     setSubmitError(null)
     setPin('')
+    setGps({ status: 'checking' })
   }
 
   const handleSwitchAccount = () => {
@@ -280,15 +322,29 @@ export function CheckInPage() {
     setPass(null)
     setPin('')
     setSubmitError(null)
-    setGps({ status: 'idle' })
+    setGps({ status: 'checking' })
   }
 
   const firstName = profile?.full_name.trim().split(/\s+/)[0] ?? ''
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="min-h-screen bg-canvas pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto max-w-md px-4 pb-12">
         <BrandHeader activeSession={activeSession} loading={sessionLoading} />
+
+        {inAppBrowser && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-[#F5820D]/25 bg-tint-orange px-3.5 py-2.5 text-xs text-[#9A4E00]">
+            <ExternalLink className="h-3.5 w-3.5 shrink-0 mt-0.5 text-brand-orange" />
+            <span>
+              For reliable GPS check-in, tap the menu (<strong>⋯</strong>) and
+              choose{' '}
+              <strong>
+                Open in {platform === 'ios' ? 'Safari' : 'Chrome'}
+              </strong>
+              .
+            </span>
+          </div>
+        )}
 
         {!isSupabaseConfigured ? (
           <div className="mt-4 rounded-2xl border border-hairline bg-surface p-5 space-y-2">
@@ -376,10 +432,25 @@ export function CheckInPage() {
               {/* Inline GPS Status Bar */}
               {activeSession ? (
                 <div className="space-y-3">
-                  {gps.status === 'loading' || gps.status === 'idle' ? (
+                  {gps.status === 'checking' || gps.status === 'loading' ? (
                     <div className="flex items-center gap-2 rounded-xl border border-hairline bg-canvas px-3.5 py-2.5 text-xs font-medium text-ink-muted">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-blue shrink-0" />
                       <span>Verifying venue proximity…</span>
+                    </div>
+                  ) : gps.status === 'needs_prompt' ? (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs">
+                      <span className="inline-flex items-center gap-2 font-medium text-brand-blue min-w-0">
+                        <Navigation className="h-3.5 w-3.5 shrink-0" />
+                        <span>Tap to allow venue GPS check</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void acquireGps()}
+                        disabled={submitting}
+                        className="shrink-0 rounded-lg bg-brand-blue px-2.5 py-1 text-xs font-semibold text-white hover:bg-brand-blue-hover active:scale-[0.98] transition-transform"
+                      >
+                        Allow GPS
+                      </button>
                     </div>
                   ) : gps.status === 'ready' ? (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs font-medium text-brand-blue">
@@ -398,6 +469,76 @@ export function CheckInPage() {
                       >
                         Refresh
                       </button>
+                    </div>
+                  ) : gps.status === 'denied' ? (
+                    <div className="rounded-xl border border-status-error/25 bg-status-error/5 px-3.5 py-3 text-xs text-status-error space-y-2.5">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <div className="space-y-1.5">
+                          <p className="font-semibold">
+                            Location access is blocked
+                          </p>
+                          {platform === 'ios' ? (
+                            <ol className="list-decimal pl-4 space-y-1 text-[#8E1C16] leading-relaxed">
+                              <li>
+                                Tap the page icon in Safari&apos;s address bar →{' '}
+                                <strong>Website Settings</strong> →{' '}
+                                <strong>Location → Allow</strong>.
+                              </li>
+                              <li>
+                                Or open{' '}
+                                <strong>
+                                  iPhone Settings → Privacy &amp; Security →
+                                  Location Services → Safari Websites
+                                </strong>{' '}
+                                → <strong>While Using</strong> (enable{' '}
+                                <strong>Precise Location</strong>).
+                              </li>
+                            </ol>
+                          ) : platform === 'android' ? (
+                            <ol className="list-decimal pl-4 space-y-1 text-[#8E1C16] leading-relaxed">
+                              <li>
+                                Tap the settings/lock icon next to the address
+                                bar → <strong>Permissions</strong> →{' '}
+                                <strong>Location → Allow</strong>.
+                              </li>
+                              <li>
+                                Make sure your phone&apos;s{' '}
+                                <strong>Location (GPS)</strong> is turned on in
+                                Quick Settings.
+                              </li>
+                            </ol>
+                          ) : (
+                            <p className="text-[#8E1C16] leading-relaxed">
+                              Enable Location permission for this site in your
+                              browser&apos;s address bar, or ask an executive
+                              for a manual check-in.
+                            </p>
+                          )}
+                          <p className="text-[#8E1C16]">
+                            Still stuck? Ask an executive for a 1-click manual
+                            check-in.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void acquireGps()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-status-error/30 px-2.5 py-1.5 text-xs font-semibold text-status-error hover:bg-status-error/10 active:scale-[0.98] transition-transform"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Retry Location
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => window.location.reload()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-canvas active:scale-[0.98] transition-transform"
+                        >
+                          Reload Page
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="rounded-xl border border-status-error/25 bg-status-error/5 px-3.5 py-3 text-xs text-status-error space-y-2">
