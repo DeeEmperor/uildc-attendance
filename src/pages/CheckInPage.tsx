@@ -1,0 +1,488 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  CalendarClock,
+  Loader2,
+  MapPin,
+  RefreshCw,
+} from 'lucide-react'
+import { AttendancePass } from '../components/AttendancePass'
+import { BrandHeader } from '../components/BrandHeader'
+import { PinInput } from '../components/PinInput'
+import { RegistrationForm } from '../components/RegistrationForm'
+import { getOrCreateDeviceId } from '../lib/device'
+import { getCurrentLocation, type GeoCoordinates } from '../lib/location'
+import {
+  clearStoredMemberProfile,
+  getStoredAttendancePass,
+  getStoredMemberProfile,
+  setStoredAttendancePass,
+  setStoredMemberProfile,
+} from '../lib/storage'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import type {
+  ActiveSessionStatus,
+  AttendancePassData,
+  CheckInRpcResult,
+  MemberActiveAttendanceResult,
+  MemberProfile,
+} from '../types/database'
+
+type GpsState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'ready'; coords: GeoCoordinates }
+  | { status: 'error'; message: string }
+
+export function CheckInPage() {
+  const [profile, setProfile] = useState<MemberProfile | null>(() =>
+    getStoredMemberProfile(),
+  )
+  const [activeSession, setActiveSession] = useState<ActiveSessionStatus | null>(
+    null,
+  )
+  const [sessionLoading, setSessionLoading] = useState(isSupabaseConfigured)
+  const [pass, setPass] = useState<AttendancePassData | null>(null)
+  const [pin, setPin] = useState('')
+  const [gps, setGps] = useState<GpsState>({ status: 'idle' })
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const submittingRef = useRef(false)
+
+  const queryActiveSession = useCallback(async () => {
+    const { data, error } = await supabase.rpc('get_active_session_status')
+    if (error) return null
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | ActiveSessionStatus
+      | undefined
+    return row && row.is_active ? row : null
+  }, [])
+
+  const fetchActiveSession = useCallback(async () => {
+    if (!isSupabaseConfigured) return null
+    setSessionLoading(true)
+    try {
+      const resolved = await queryActiveSession()
+      setActiveSession(resolved)
+      return resolved
+    } catch {
+      setActiveSession(null)
+      return null
+    } finally {
+      setSessionLoading(false)
+    }
+  }, [queryActiveSession])
+
+  const acquireGps = useCallback(async (): Promise<GeoCoordinates | null> => {
+    setGps({ status: 'loading' })
+    try {
+      const coords = await getCurrentLocation(10000)
+      setGps({ status: 'ready', coords })
+      return coords
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Could not read your location. Please try again.'
+      setGps({ status: 'error', message })
+      return null
+    }
+  }, [])
+
+  // Initial load & refresh when tab becomes visible
+  useEffect(() => {
+    if (!isSupabaseConfigured) return
+    let cancelled = false
+
+    const syncSession = async () => {
+      try {
+        const resolved = await queryActiveSession()
+        if (cancelled) return
+        setActiveSession(resolved)
+      } catch {
+        if (cancelled) return
+        setActiveSession(null)
+      } finally {
+        if (!cancelled) setSessionLoading(false)
+      }
+    }
+
+    void syncSession()
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncSession()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [queryActiveSession])
+
+  // Derive active pass from state or localStorage for the current active session
+  const activePass: AttendancePassData | null =
+    profile && activeSession
+      ? (pass &&
+        pass.session_id === activeSession.session_id &&
+        pass.member_id === profile.id
+          ? pass
+          : getStoredAttendancePass(activeSession.session_id, profile.id))
+      : null
+
+  // Sync with server in case an executive manually marked this member present
+  useEffect(() => {
+    if (!profile || !activeSession || activePass) return
+
+    let cancelled = false
+    const checkServerAttendance = async () => {
+      const { data, error } = await supabase.rpc(
+        'get_member_active_attendance',
+        {
+          p_member_id: profile.id,
+        },
+      )
+      if (cancelled || error) return
+      const row = (Array.isArray(data) ? data[0] : data) as
+        | MemberActiveAttendanceResult
+        | undefined
+      if (row && row.session_id === activeSession.session_id) {
+        const syncedPass: AttendancePassData = {
+          session_id: row.session_id,
+          member_id: profile.id,
+          full_name: profile.full_name,
+          level: profile.level,
+          session_type: row.session_type,
+          session_date: row.session_date,
+          checked_in_at: row.checked_in_at,
+          is_manual_override: row.is_manual_override,
+        }
+        setStoredAttendancePass(syncedPass)
+        setPass(syncedPass)
+      }
+    }
+
+    void checkServerAttendance()
+    return () => {
+      cancelled = true
+    }
+  }, [profile, activeSession, activePass])
+
+  // Pre-warm GPS automatically when returning member lands on an active session
+  useEffect(() => {
+    if (!profile || !activeSession || activePass || gps.status !== 'idle') return
+
+    let cancelled = false
+    getCurrentLocation(10000)
+      .then((coords) => {
+        if (!cancelled) setGps({ status: 'ready', coords })
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Could not read your location. Please try again.'
+          setGps({ status: 'error', message })
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [profile, activeSession, activePass, gps.status])
+
+  const submitCheckIn = useCallback(
+    async (pinValue: string) => {
+      if (!profile || !activeSession) return
+      if (submittingRef.current) return
+      if (pinValue.length !== 4) {
+        setSubmitError('Enter the 4-digit session PIN.')
+        return
+      }
+
+      submittingRef.current = true
+      setSubmitting(true)
+      setSubmitError(null)
+
+      try {
+        let coords: GeoCoordinates | null =
+          gps.status === 'ready' ? gps.coords : null
+
+        if (!coords) {
+          coords = await acquireGps()
+        }
+        if (!coords) {
+          return
+        }
+
+        const deviceId = getOrCreateDeviceId()
+
+        const { data, error } = await supabase.rpc('check_in_member', {
+          p_member_id: profile.id,
+          p_pin: pinValue,
+          p_lat: coords.lat,
+          p_lng: coords.lng,
+          p_device_id: deviceId,
+        })
+
+        if (error) {
+          setSubmitError(error.message)
+          return
+        }
+
+        const result = (Array.isArray(data) ? data[0] : data) as
+          | CheckInRpcResult
+          | undefined
+
+        if (!result || !result.success) {
+          setSubmitError('Check-in could not be completed. Please try again.')
+          return
+        }
+
+        const newPass: AttendancePassData = {
+          session_id: result.session_id || activeSession.session_id,
+          member_id: profile.id,
+          full_name: profile.full_name,
+          level: profile.level,
+          session_type: result.session_type,
+          session_date: result.session_date,
+          checked_in_at: result.checked_in_at,
+          distance_meters: result.distance_meters,
+          is_manual_override: false,
+        }
+
+        setStoredAttendancePass(newPass)
+        setPass(newPass)
+        setPin('')
+      } catch {
+        setSubmitError('Network error. Check your connection and try again.')
+      } finally {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
+    },
+    [profile, activeSession, gps, acquireGps],
+  )
+
+  const handleProfileSaved = (saved: MemberProfile) => {
+    setStoredMemberProfile(saved)
+    setProfile(saved)
+    setSubmitError(null)
+    setPin('')
+  }
+
+  const handleSwitchAccount = () => {
+    clearStoredMemberProfile()
+    setProfile(null)
+    setPass(null)
+    setPin('')
+    setSubmitError(null)
+    setGps({ status: 'idle' })
+  }
+
+  const firstName = profile?.full_name.trim().split(/\s+/)[0] ?? ''
+
+  return (
+    <div className="min-h-screen bg-canvas">
+      <div className="mx-auto max-w-md px-4 pb-12">
+        <BrandHeader activeSession={activeSession} loading={sessionLoading} />
+
+        {!isSupabaseConfigured ? (
+          <div className="mt-4 rounded-2xl border border-hairline bg-surface p-5 space-y-2">
+            <h1 className="text-base font-semibold text-ink">
+              Supabase Not Configured
+            </h1>
+            <p className="text-sm text-ink-muted">
+              Copy <code className="text-ink">.env.example</code> to{' '}
+              <code className="text-ink">.env.local</code>, add your{' '}
+              <code className="text-ink">VITE_SUPABASE_URL</code> and{' '}
+              <code className="text-ink">VITE_SUPABASE_ANON_KEY</code>, and run{' '}
+              <code className="text-ink">supabase/schema.sql</code> in the
+              Supabase SQL Editor.
+            </p>
+          </div>
+        ) : !profile ? (
+          <div className="mt-4">
+            <RegistrationForm onSuccess={handleProfileSaved} />
+          </div>
+        ) : activePass ? (
+          <div className="mt-4">
+            <AttendancePass
+              pass={activePass}
+              onSwitchAccount={handleSwitchAccount}
+            />
+          </div>
+        ) : (
+          <main className="mt-4 space-y-5">
+            {/* Quiet Greeting */}
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight text-ink">
+                  Welcome back, {firstName}
+                </h1>
+                <p className="mt-0.5 text-sm text-ink-muted">
+                  {activeSession
+                    ? `Enter the 4-digit PIN for ${activeSession.session_type}.`
+                    : 'Training check-in is currently closed.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSwitchAccount}
+                className="shrink-0 text-xs font-medium text-ink-muted hover:text-ink underline-offset-4 hover:underline"
+              >
+                Switch account
+              </button>
+            </div>
+
+            {/* Check-In Card */}
+            <div className="rounded-2xl border border-hairline bg-surface p-5 space-y-5">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium uppercase tracking-wider text-ink-muted">
+                    Session PIN
+                  </span>
+                  <span
+                    className={[
+                      'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                      profile.level === 'Varsity'
+                        ? 'bg-tint-orange text-brand-orange'
+                        : 'bg-tint-blue text-brand-blue',
+                    ].join(' ')}
+                  >
+                    {profile.level}
+                  </span>
+                </div>
+
+                <PinInput
+                  value={pin}
+                  onChange={(nextPin) => {
+                    setPin(nextPin)
+                    if (submitError) setSubmitError(null)
+                  }}
+                  onComplete={(completedPin) => {
+                    if (activeSession && gps.status === 'ready') {
+                      void submitCheckIn(completedPin)
+                    }
+                  }}
+                  disabled={!activeSession || submitting}
+                  hasError={Boolean(submitError)}
+                />
+              </div>
+
+              {/* Inline GPS Status Bar */}
+              {activeSession ? (
+                <div className="space-y-3">
+                  {gps.status === 'loading' || gps.status === 'idle' ? (
+                    <div className="flex items-center gap-2 rounded-xl border border-hairline bg-canvas px-3.5 py-2.5 text-xs font-medium text-ink-muted">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-blue shrink-0" />
+                      <span>Verifying venue proximity…</span>
+                    </div>
+                  ) : gps.status === 'ready' ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs font-medium text-brand-blue">
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <MapPin className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate tabular-nums">
+                          Location ready (±{Math.round(gps.coords.accuracy)}m
+                          accuracy)
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void acquireGps()}
+                        disabled={submitting}
+                        className="shrink-0 text-[11px] font-semibold underline-offset-2 hover:underline"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-status-error/25 bg-status-error/5 px-3.5 py-3 text-xs text-status-error space-y-2">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed font-medium">
+                          {gps.message}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void acquireGps()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-status-error/30 px-2.5 py-1 text-xs font-semibold text-status-error hover:bg-status-error/10 active:scale-[0.98] transition-transform"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Retry Location
+                      </button>
+                    </div>
+                  )}
+
+                  {submitError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl border border-status-error/25 bg-status-error/5 px-3.5 py-3 text-sm font-medium text-status-error"
+                    >
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={submitting || pin.length !== 4}
+                    onClick={() => void submitCheckIn(pin)}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-blue px-4 py-3.5 text-[15px] font-semibold text-white transition-all hover:bg-brand-blue-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Verifying Check-In…</span>
+                      </>
+                    ) : (
+                      <span>Check In</span>
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-hairline bg-canvas px-4 py-4 text-center space-y-2.5">
+                  <CalendarClock className="mx-auto h-5 w-5 text-ink-muted" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-ink">
+                      No Active Training Session
+                    </p>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      Check-in opens when an executive starts{' '}
+                      <strong className="font-medium text-ink">
+                        Wednesday Theory
+                      </strong>{' '}
+                      or{' '}
+                      <strong className="font-medium text-ink">
+                        Saturday Spar
+                      </strong>
+                      .
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchActiveSession()}
+                    disabled={sessionLoading}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas active:scale-[0.98] transition-transform"
+                  >
+                    <RefreshCw
+                      className={[
+                        'h-3.5 w-3.5',
+                        sessionLoading ? 'animate-spin' : '',
+                      ].join(' ')}
+                    />
+                    Refresh Status
+                  </button>
+                </div>
+              )}
+            </div>
+          </main>
+        )}
+      </div>
+    </div>
+  )
+}
