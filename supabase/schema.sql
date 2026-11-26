@@ -187,13 +187,16 @@ begin
 end;
 $$;
 
--- 3. Check In Member (PIN + Haversine GPS Distance + Device Lock)
+-- 3. Check In Member (PIN + Haversine GPS Distance + Capped Accuracy Buffer + Device Lock)
+drop function if exists public.check_in_member(uuid, text, double precision, double precision, text);
+
 create or replace function public.check_in_member(
   p_member_id uuid,
   p_pin text,
   p_lat double precision,
   p_lng double precision,
-  p_device_id text
+  p_device_id text,
+  p_accuracy double precision default 0
 )
 returns table (
   success boolean,
@@ -210,6 +213,7 @@ as $$
 declare
   v_session public.sessions%rowtype;
   v_distance double precision;
+  v_accuracy_buffer double precision;
   v_earth_radius double precision := 6371000; -- meters
   v_dlat double precision;
   v_dlng double precision;
@@ -256,9 +260,14 @@ begin
   v_c := 2 * atan2(sqrt(v_a), sqrt(1 - v_a));
   v_distance := v_earth_radius * v_c;
 
+  -- Server-capped indoor GPS uncertainty buffer (max 75m so hostel check-ins remain blocked)
+  v_accuracy_buffer := least(greatest(coalesce(p_accuracy, 0), 0), 75);
+
   -- Enforce distance fence
-  if v_distance > v_session.radius_meters then
-    raise exception 'You are %m away. Move closer to the venue to check in.', round(v_distance::numeric, 1);
+  if (v_distance - v_accuracy_buffer) > v_session.radius_meters then
+    raise exception 'You are %m away (allowed: %m). Move closer to the venue or tap Refresh GPS.',
+      round(v_distance::numeric, 1),
+      v_session.radius_meters;
   end if;
 
   -- Insert attendance record (enforces both member and device uniqueness per session)
@@ -310,6 +319,6 @@ $$;
 -- Grant RPC execution to anon and authenticated roles
 grant execute on function public.get_active_session_status() to anon, authenticated;
 grant execute on function public.register_or_recover_member(text, text, text) to anon, authenticated;
-grant execute on function public.check_in_member(uuid, text, double precision, double precision, text) to anon, authenticated;
+grant execute on function public.check_in_member(uuid, text, double precision, double precision, text, double precision) to anon, authenticated;
 grant execute on function public.get_member_active_attendance(uuid) to anon, authenticated;
 

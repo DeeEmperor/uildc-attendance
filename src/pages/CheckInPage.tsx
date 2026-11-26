@@ -19,6 +19,7 @@ import {
   getLocationPermissionState,
   isInAppBrowser,
   LocationError,
+  startLocationRefinement,
   type GeoCoordinates,
 } from '../lib/location'
 import {
@@ -41,7 +42,7 @@ type GpsState =
   | { status: 'checking' }
   | { status: 'needs_prompt' }
   | { status: 'loading' }
-  | { status: 'ready'; coords: GeoCoordinates }
+  | { status: 'ready'; coords: GeoCoordinates; refining?: boolean }
   | { status: 'denied'; message: string }
   | { status: 'error'; message: string }
 
@@ -60,8 +61,45 @@ export function CheckInPage() {
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const submittingRef = useRef(false)
+  const stopRefineRef = useRef<(() => void) | null>(null)
   const platform = detectMobilePlatform()
   const inAppBrowser = isInAppBrowser()
+
+  const stopBackgroundRefinement = useCallback(() => {
+    if (stopRefineRef.current) {
+      stopRefineRef.current()
+      stopRefineRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopBackgroundRefinement()
+    }
+  }, [stopBackgroundRefinement])
+
+  const beginRefiningLocation = useCallback(() => {
+    stopBackgroundRefinement()
+    setGps({ status: 'loading' })
+
+    stopRefineRef.current = startLocationRefinement(
+      (coords) => {
+        setGps({
+          status: 'ready',
+          coords,
+          refining: coords.accuracy > 18,
+        })
+      },
+      (err) => {
+        if (err.code === 'PERMISSION_DENIED') {
+          setGps({ status: 'denied', message: err.message })
+        } else {
+          setGps({ status: 'error', message: err.message })
+        }
+      },
+      18,
+    )
+  }, [stopBackgroundRefinement])
 
   const queryActiveSession = useCallback(async () => {
     const { data, error } = await supabase.rpc('get_active_session_status')
@@ -87,11 +125,22 @@ export function CheckInPage() {
     }
   }, [queryActiveSession])
 
-  const acquireGps = useCallback(async (): Promise<GeoCoordinates | null> => {
+  const acquireFreshBestGps = useCallback(async (): Promise<GeoCoordinates | null> => {
+    stopBackgroundRefinement()
     setGps({ status: 'loading' })
     try {
-      const coords = await getCurrentLocation(10000)
-      setGps({ status: 'ready', coords })
+      const coords = await getCurrentLocation({
+        targetAccuracy: 20,
+        maxWaitMs: 6000,
+        onReading: (reading) => {
+          setGps({
+            status: 'ready',
+            coords: reading,
+            refining: reading.accuracy > 20,
+          })
+        },
+      })
+      setGps({ status: 'ready', coords, refining: false })
       return coords
     } catch (err) {
       if (err instanceof LocationError && err.code === 'PERMISSION_DENIED') {
@@ -105,7 +154,7 @@ export function CheckInPage() {
       }
       return null
     }
-  }, [])
+  }, [stopBackgroundRefinement])
 
   // Initial load & refresh when tab becomes visible
   useEffect(() => {
@@ -188,7 +237,7 @@ export function CheckInPage() {
   }, [profile, activeSession, activePass])
 
   // Check geolocation permission first:
-  // - If already granted, auto-warm GPS silently for 3-second returning check-in.
+  // - If already granted, start continuous background GPS refinement immediately.
   // - If not yet granted ('prompt'/'unknown'), wait for a user tap (avoids iOS Safari auto-blocks).
   // - If denied, show clear iPhone / Android instructions immediately.
   useEffect(() => {
@@ -203,21 +252,27 @@ export function CheckInPage() {
       if (cancelled) return
 
       if (perm === 'granted') {
-        try {
-          const coords = await getCurrentLocation(10000)
-          if (!cancelled) setGps({ status: 'ready', coords })
-        } catch (err) {
-          if (cancelled) return
-          if (err instanceof LocationError && err.code === 'PERMISSION_DENIED') {
-            setGps({ status: 'denied', message: err.message })
-          } else {
-            const message =
-              err instanceof Error
-                ? err.message
-                : 'Could not read your location. Please try again.'
-            setGps({ status: 'error', message })
-          }
-        }
+        stopBackgroundRefinement()
+        stopRefineRef.current = startLocationRefinement(
+          (coords) => {
+            if (!cancelled) {
+              setGps({
+                status: 'ready',
+                coords,
+                refining: coords.accuracy > 18,
+              })
+            }
+          },
+          (err) => {
+            if (cancelled) return
+            if (err.code === 'PERMISSION_DENIED') {
+              setGps({ status: 'denied', message: err.message })
+            } else {
+              setGps({ status: 'error', message: err.message })
+            }
+          },
+          18,
+        )
       } else if (perm === 'denied') {
         setGps({
           status: 'denied',
@@ -233,7 +288,7 @@ export function CheckInPage() {
     return () => {
       cancelled = true
     }
-  }, [profile, activeSession, activePass, gps.status])
+  }, [profile, activeSession, activePass, gps.status, stopBackgroundRefinement])
 
   const submitCheckIn = useCallback(
     async (pinValue: string) => {
@@ -252,8 +307,15 @@ export function CheckInPage() {
         let coords: GeoCoordinates | null =
           gps.status === 'ready' ? gps.coords : null
 
-        if (!coords) {
-          coords = await acquireGps()
+        // If no fix yet or fix is still coarse (> 40m), do a brief high-accuracy lock
+        if (!coords || coords.accuracy > 40) {
+          const improved = await acquireFreshBestGps()
+          if (improved) {
+            coords =
+              !coords || improved.accuracy <= coords.accuracy
+                ? improved
+                : coords
+          }
         }
         if (!coords) {
           return
@@ -261,13 +323,27 @@ export function CheckInPage() {
 
         const deviceId = getOrCreateDeviceId()
 
-        const { data, error } = await supabase.rpc('check_in_member', {
+        let { data, error } = await supabase.rpc('check_in_member', {
           p_member_id: profile.id,
           p_pin: pinValue,
           p_lat: coords.lat,
           p_lng: coords.lng,
           p_device_id: deviceId,
+          p_accuracy: coords.accuracy,
         })
+
+        // Backwards-compatible fallback if DB hasn't been updated to 6-arg RPC yet
+        if (error && error.code === 'PGRST202') {
+          const fallback = await supabase.rpc('check_in_member', {
+            p_member_id: profile.id,
+            p_pin: pinValue,
+            p_lat: coords.lat,
+            p_lng: coords.lng,
+            p_device_id: deviceId,
+          })
+          data = fallback.data
+          error = fallback.error
+        }
 
         if (error) {
           setSubmitError(error.message)
@@ -282,6 +358,8 @@ export function CheckInPage() {
           setSubmitError('Check-in could not be completed. Please try again.')
           return
         }
+
+        stopBackgroundRefinement()
 
         const newPass: AttendancePassData = {
           session_id: result.session_id || activeSession.session_id,
@@ -305,7 +383,7 @@ export function CheckInPage() {
         setSubmitting(false)
       }
     },
-    [profile, activeSession, gps, acquireGps],
+    [profile, activeSession, gps, acquireFreshBestGps, stopBackgroundRefinement],
   )
 
   const handleProfileSaved = (saved: MemberProfile) => {
@@ -317,6 +395,7 @@ export function CheckInPage() {
   }
 
   const handleSwitchAccount = () => {
+    stopBackgroundRefinement()
     clearStoredMemberProfile()
     setProfile(null)
     setPass(null)
@@ -420,7 +499,11 @@ export function CheckInPage() {
                     if (submitError) setSubmitError(null)
                   }}
                   onComplete={(completedPin) => {
-                    if (activeSession && gps.status === 'ready') {
+                    if (
+                      activeSession &&
+                      gps.status === 'ready' &&
+                      gps.coords.accuracy <= 40
+                    ) {
                       void submitCheckIn(completedPin)
                     }
                   }}
@@ -435,7 +518,7 @@ export function CheckInPage() {
                   {gps.status === 'checking' || gps.status === 'loading' ? (
                     <div className="flex items-center gap-2 rounded-xl border border-hairline bg-canvas px-3.5 py-2.5 text-xs font-medium text-ink-muted">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-blue shrink-0" />
-                      <span>Verifying venue proximity…</span>
+                      <span>Locking high-accuracy venue GPS…</span>
                     </div>
                   ) : gps.status === 'needs_prompt' ? (
                     <div className="flex items-center justify-between gap-3 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs">
@@ -445,7 +528,7 @@ export function CheckInPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void acquireGps()}
+                        onClick={beginRefiningLocation}
                         disabled={submitting}
                         className="shrink-0 rounded-lg bg-brand-blue px-2.5 py-1 text-xs font-semibold text-white hover:bg-brand-blue-hover active:scale-[0.98] transition-transform"
                       >
@@ -453,17 +536,29 @@ export function CheckInPage() {
                       </button>
                     </div>
                   ) : gps.status === 'ready' ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs font-medium text-brand-blue">
+                    <div
+                      className={[
+                        'flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium',
+                        gps.coords.accuracy > 50
+                          ? 'border-[#F5820D]/30 bg-tint-orange text-[#9A4E00]'
+                          : 'border-brand-blue/20 bg-tint-blue text-brand-blue',
+                      ].join(' ')}
+                    >
                       <span className="inline-flex items-center gap-2 min-w-0">
-                        <MapPin className="h-3.5 w-3.5 shrink-0" />
+                        {gps.refining ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                        )}
                         <span className="truncate tabular-nums">
-                          Location ready (±{Math.round(gps.coords.accuracy)}m
-                          accuracy)
+                          {gps.coords.accuracy > 50
+                            ? `Refining weak GPS (±${Math.round(gps.coords.accuracy)}m)`
+                            : `GPS locked (±${Math.round(gps.coords.accuracy)}m)`}
                         </span>
                       </span>
                       <button
                         type="button"
-                        onClick={() => void acquireGps()}
+                        onClick={beginRefiningLocation}
                         disabled={submitting}
                         className="shrink-0 text-[11px] font-semibold underline-offset-2 hover:underline"
                       >
@@ -486,7 +581,7 @@ export function CheckInPage() {
                                 <strong>Location → Allow</strong>.
                               </li>
                               <li>
-                                Or open{' '}
+                                Open{' '}
                                 <strong>
                                   iPhone Settings → Privacy &amp; Security →
                                   Location Services → Safari Websites
@@ -525,7 +620,7 @@ export function CheckInPage() {
                       <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => void acquireGps()}
+                          onClick={beginRefiningLocation}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-status-error/30 px-2.5 py-1.5 text-xs font-semibold text-status-error hover:bg-status-error/10 active:scale-[0.98] transition-transform"
                         >
                           <RefreshCw className="h-3 w-3" />
@@ -550,7 +645,7 @@ export function CheckInPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => void acquireGps()}
+                        onClick={beginRefiningLocation}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-surface border border-status-error/30 px-2.5 py-1 text-xs font-semibold text-status-error hover:bg-status-error/10 active:scale-[0.98] transition-transform"
                       >
                         <RefreshCw className="h-3 w-3" />

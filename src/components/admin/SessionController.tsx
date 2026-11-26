@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   AlertCircle,
+  Crosshair,
   Loader2,
   MapPin,
   Maximize2,
@@ -20,6 +21,12 @@ interface SessionControllerProps {
   startedByName: string
   onSessionChanged: () => void
 }
+
+const RADIUS_OPTIONS = [
+  { value: 100, label: '100m (Strict)' },
+  { value: 150, label: '150m (Indoor Hall)' },
+  { value: 200, label: '200m (Large Venue)' },
+] as const
 
 function getDefaultSessionType(): SessionType {
   const day = new Date().getDay()
@@ -53,16 +60,28 @@ export function SessionController({
   onSessionChanged,
 }: SessionControllerProps) {
   const [sessionType, setSessionType] = useState<SessionType>(getDefaultSessionType)
+  const [radiusMeters, setRadiusMeters] = useState<number>(150)
   const [starting, setStarting] = useState(false)
+  const [reanchoring, setReanchoring] = useState(false)
   const [closing, setClosing] = useState(false)
+  const [liveAccuracy, setLiveAccuracy] = useState<number | null>(null)
+  const [anchorNotice, setAnchorNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showProjection, setShowProjection] = useState(false)
 
   const handleStartSession = async () => {
     setError(null)
+    setAnchorNotice(null)
+    setLiveAccuracy(null)
     setStarting(true)
     try {
-      const coords = await getCurrentLocation(12000)
+      const coords = await getCurrentLocation({
+        targetAccuracy: 20,
+        maxWaitMs: 7000,
+        onReading: (reading) => {
+          setLiveAccuracy(Math.round(reading.accuracy))
+        },
+      })
       const pinCode = generateFourDigitPin()
 
       const { error: insertError } = await supabase.from('sessions').insert({
@@ -70,7 +89,7 @@ export function SessionController({
         pin_code: pinCode,
         venue_lat: coords.lat,
         venue_lng: coords.lng,
-        radius_meters: 100,
+        radius_meters: radiusMeters,
         is_active: true,
       })
 
@@ -86,6 +105,12 @@ export function SessionController({
         return
       }
 
+      const acc = Math.round(coords.accuracy)
+      setAnchorNotice(
+        acc > 50
+          ? `Venue anchored with ±${acc}m indoor accuracy. If members see distance errors, step near a door/window and tap Re-anchor GPS.`
+          : `Venue GPS anchored cleanly (±${acc}m accuracy).`,
+      )
       onSessionChanged()
     } catch (err) {
       setError(
@@ -95,12 +120,57 @@ export function SessionController({
       )
     } finally {
       setStarting(false)
+      setLiveAccuracy(null)
+    }
+  }
+
+  const handleReanchorGps = async () => {
+    if (!activeSession) return
+    setError(null)
+    setAnchorNotice(null)
+    setLiveAccuracy(null)
+    setReanchoring(true)
+    try {
+      const coords = await getCurrentLocation({
+        targetAccuracy: 18,
+        maxWaitMs: 7000,
+        onReading: (reading) => {
+          setLiveAccuracy(Math.round(reading.accuracy))
+        },
+      })
+
+      const { error: updateError } = await supabase
+        .from('sessions')
+        .update({
+          venue_lat: coords.lat,
+          venue_lng: coords.lng,
+        })
+        .eq('id', activeSession.id)
+
+      if (updateError) {
+        setError(updateError.message)
+        return
+      }
+
+      const acc = Math.round(coords.accuracy)
+      setAnchorNotice(`Venue GPS updated (±${acc}m accuracy).`)
+      onSessionChanged()
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not update venue GPS. Check browser location permissions.',
+      )
+    } finally {
+      setReanchoring(false)
+      setLiveAccuracy(null)
     }
   }
 
   const handleCloseSession = async () => {
     if (!activeSession) return
     setError(null)
+    setAnchorNotice(null)
     setClosing(true)
     try {
       const { error: updateError } = await supabase
@@ -137,7 +207,10 @@ export function SessionController({
                 </h2>
                 <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted">
                   <MapPin className="h-3.5 w-3.5 text-brand-blue shrink-0" />
-                  100m GPS fence anchored to your current location
+                  <span className="tabular-nums">
+                    {radiusMeters}m GPS fence anchored to your current phone
+                    location
+                  </span>
                 </p>
               </div>
               <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-hairline bg-canvas px-2.5 py-1 text-xs font-medium text-ink-muted">
@@ -146,53 +219,95 @@ export function SessionController({
               </span>
             </div>
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <div
-                role="radiogroup"
-                aria-label="Training session type"
-                className="grid flex-1 grid-cols-2 gap-1 rounded-xl border border-hairline bg-canvas p-1"
-              >
-                {(['Wednesday Theory', 'Saturday Spar'] as const).map((type) => {
-                  const selected = sessionType === type
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={starting}
-                      onClick={() => setSessionType(type)}
-                      className={[
-                        'rounded-lg px-3 py-2.5 text-sm font-semibold transition-all active:scale-[0.98]',
-                        selected
-                          ? 'bg-tint-blue text-brand-blue border border-brand-blue/25'
-                          : 'text-ink-muted hover:text-ink border border-transparent',
-                      ].join(' ')}
-                    >
-                      {type}
-                    </button>
-                  )
-                })}
+            <div className="space-y-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                <div
+                  role="radiogroup"
+                  aria-label="Training session type"
+                  className="grid flex-1 grid-cols-2 gap-1 rounded-xl border border-hairline bg-canvas p-1"
+                >
+                  {(['Wednesday Theory', 'Saturday Spar'] as const).map(
+                    (type) => {
+                      const selected = sessionType === type
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={starting}
+                          onClick={() => setSessionType(type)}
+                          className={[
+                            'rounded-lg px-3 py-2.5 text-sm font-semibold transition-all active:scale-[0.98]',
+                            selected
+                              ? 'bg-tint-blue text-brand-blue border border-brand-blue/25'
+                              : 'text-ink-muted hover:text-ink border border-transparent',
+                          ].join(' ')}
+                        >
+                          {type}
+                        </button>
+                      )
+                    },
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={starting}
+                  onClick={() => void handleStartSession()}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-blue px-5 py-3 text-sm font-semibold text-white transition-all hover:bg-brand-blue-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                >
+                  {starting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span className="tabular-nums">
+                        {liveAccuracy !== null
+                          ? `Locking GPS (±${liveAccuracy}m)…`
+                          : 'Locking Venue GPS…'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>Start Session</span>
+                    </>
+                  )}
+                </button>
               </div>
 
-              <button
-                type="button"
-                disabled={starting}
-                onClick={() => void handleStartSession()}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-blue px-5 py-3 text-sm font-semibold text-white transition-all hover:bg-brand-blue-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-              >
-                {starting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Capturing Venue GPS…</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-4 w-4 fill-current" />
-                    <span>Start Session</span>
-                  </>
-                )}
-              </button>
+              {/* Venue Radius Selector */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                  Fence Radius:
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Venue GPS fence radius"
+                  className="inline-flex flex-wrap gap-1.5"
+                >
+                  {RADIUS_OPTIONS.map((opt) => {
+                    const selected = radiusMeters === opt.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={starting}
+                        onClick={() => setRadiusMeters(opt.value)}
+                        className={[
+                          'rounded-lg border px-2.5 py-1 text-xs font-semibold tabular-nums transition-all',
+                          selected
+                            ? 'border-brand-blue/30 bg-tint-blue text-brand-blue'
+                            : 'border-hairline bg-canvas text-ink-muted hover:text-ink',
+                        ].join(' ')}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
 
             {error && (
@@ -225,7 +340,29 @@ export function SessionController({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={reanchoring}
+                  onClick={() => void handleReanchorGps()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-hairline bg-surface px-3 py-2 text-xs font-semibold text-ink hover:bg-canvas active:scale-[0.98] transition-all disabled:opacity-60"
+                >
+                  {reanchoring ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-blue" />
+                      <span className="tabular-nums">
+                        {liveAccuracy !== null
+                          ? `Locking (±${liveAccuracy}m)…`
+                          : 'Locking GPS…'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Crosshair className="h-3.5 w-3.5 text-brand-blue" />
+                      <span>Re-anchor GPS</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowProjection(true)}
@@ -249,6 +386,13 @@ export function SessionController({
                 </button>
               </div>
             </div>
+
+            {anchorNotice && (
+              <div className="flex items-center gap-2 rounded-xl border border-brand-blue/20 bg-tint-blue px-3.5 py-2.5 text-xs font-medium text-brand-blue">
+                <MapPin className="h-3.5 w-3.5 shrink-0" />
+                <span>{anchorNotice}</span>
+              </div>
+            )}
 
             {/* Massive Lecture-Hall PIN + Live Headcount */}
             <div className="grid gap-4 sm:grid-cols-2">
@@ -357,4 +501,3 @@ export function SessionController({
     </>
   )
 }
-
