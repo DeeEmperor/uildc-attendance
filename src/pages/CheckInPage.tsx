@@ -12,7 +12,7 @@ import { AttendancePass } from '../components/AttendancePass'
 import { BrandHeader } from '../components/BrandHeader'
 import { PinInput } from '../components/PinInput'
 import { RegistrationForm } from '../components/RegistrationForm'
-import { getOrCreateDeviceId } from '../lib/device'
+import { getPersistentDeviceId } from '../lib/device'
 import {
   detectMobilePlatform,
   getCurrentLocation,
@@ -36,6 +36,7 @@ import {
   type AttendancePassData,
   type CheckInRpcResult,
   type MemberActiveAttendanceResult,
+  type MemberLevel,
   type MemberProfile,
 } from '../types/database'
 
@@ -156,6 +157,58 @@ export function CheckInPage() {
       return null
     }
   }, [stopBackgroundRefinement])
+
+  // Sync persistent device_id (localStorage + Cookie + IndexedDB) with server binding:
+  // - Restores the bound owner even if localStorage was cleared.
+  // - Automatically unlocks the browser if an executive clicked "Reset Device".
+  useEffect(() => {
+    if (!isSupabaseConfigured) return
+    let cancelled = false
+
+    const syncDeviceBinding = async () => {
+      try {
+        const deviceId = await getPersistentDeviceId()
+        if (cancelled) return
+
+        const { data, error } = await supabase.rpc('get_device_bound_member', {
+          p_device_id: deviceId,
+        })
+        if (cancelled || error) return
+
+        const row = (Array.isArray(data) ? data[0] : data) as
+          | {
+              id: string
+              full_name: string
+              identifier: string
+              level: MemberLevel
+            }
+          | undefined
+
+        if (row && row.id) {
+          const boundProfile: MemberProfile = {
+            id: row.id,
+            full_name: row.full_name,
+            identifier: row.identifier,
+            level: row.level,
+          }
+          setStoredMemberProfile(boundProfile)
+          setProfile(boundProfile)
+        } else {
+          // Device is unbound (either brand new or reset by an executive)
+          clearStoredMemberProfile()
+          setProfile(null)
+          setPass(null)
+        }
+      } catch {
+        // Ignore transient network errors; keep cached profile
+      }
+    }
+
+    void syncDeviceBinding()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Initial load & refresh when tab becomes visible
   useEffect(() => {
@@ -322,7 +375,7 @@ export function CheckInPage() {
           return
         }
 
-        const deviceId = getOrCreateDeviceId()
+        const deviceId = await getPersistentDeviceId()
 
         let { data, error } = await supabase.rpc('check_in_member', {
           p_member_id: profile.id,
@@ -395,16 +448,6 @@ export function CheckInPage() {
     setGps({ status: 'checking' })
   }
 
-  const handleSwitchAccount = () => {
-    stopBackgroundRefinement()
-    clearStoredMemberProfile()
-    setProfile(null)
-    setPass(null)
-    setPin('')
-    setSubmitError(null)
-    setGps({ status: 'checking' })
-  }
-
   const firstName = profile?.full_name.trim().split(/\s+/)[0] ?? ''
 
   return (
@@ -446,32 +489,20 @@ export function CheckInPage() {
           </div>
         ) : activePass ? (
           <div className="mt-4">
-            <AttendancePass
-              pass={activePass}
-              onSwitchAccount={handleSwitchAccount}
-            />
+            <AttendancePass pass={activePass} />
           </div>
         ) : (
           <main className="mt-4 space-y-5">
             {/* Quiet Greeting */}
-            <div className="flex items-baseline justify-between gap-2">
-              <div>
-                <h1 className="text-2xl font-semibold tracking-tight text-ink">
-                  Welcome back, {firstName}
-                </h1>
-                <p className="mt-0.5 text-sm text-ink-muted">
-                  {activeSession
-                    ? `Enter the 4-digit PIN for ${activeSession.session_type}.`
-                    : 'Training check-in is currently closed.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleSwitchAccount}
-                className="shrink-0 text-xs font-medium text-ink-muted hover:text-ink underline-offset-4 hover:underline"
-              >
-                Switch account
-              </button>
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-ink">
+                Welcome back, {firstName}
+              </h1>
+              <p className="mt-0.5 text-sm text-ink-muted">
+                {activeSession
+                  ? `Enter the 4-digit PIN for ${activeSession.session_type}.`
+                  : 'Training check-in is currently closed.'}
+              </p>
             </div>
 
             {/* Check-In Card */}
@@ -722,6 +753,11 @@ export function CheckInPage() {
                 </div>
               )}
             </div>
+
+            <p className="text-center text-xs text-ink-muted">
+              This device is linked to your profile. Changed phones? Ask an
+              executive to reset your device link.
+            </p>
           </main>
         )}
       </div>

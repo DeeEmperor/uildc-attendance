@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Loader2, UserCheck, UserPlus } from 'lucide-react'
+import { getPersistentDeviceId } from '../lib/device'
 import { supabase } from '../lib/supabase'
 import {
   formatMemberLevel,
@@ -37,14 +38,28 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
 
     setSubmitting(true)
     try {
-      const { data, error: rpcError } = await supabase.rpc(
+      const deviceId = await getPersistentDeviceId()
+
+      let { data, error: rpcError } = await supabase.rpc(
         'register_or_recover_member',
         {
           p_full_name: mode === 'register' ? trimmedName : null,
           p_identifier: trimmedId,
           p_level: mode === 'register' ? level : null,
+          p_device_id: deviceId,
         },
       )
+
+      // Backwards-compatible fallback if DB hasn't been updated to 4-arg RPC yet
+      if (rpcError && rpcError.code === 'PGRST202') {
+        const fallback = await supabase.rpc('register_or_recover_member', {
+          p_full_name: mode === 'register' ? trimmedName : null,
+          p_identifier: trimmedId,
+          p_level: mode === 'register' ? level : null,
+        })
+        data = fallback.data
+        rpcError = fallback.error
+      }
 
       if (rpcError) {
         setError(rpcError.message)

@@ -16,8 +16,17 @@ create table if not exists public.members (
   full_name text not null,
   identifier text unique not null, -- Normalized phone number or matric number
   level text check (level in ('Novice', 'Varsity')) not null,
+  bound_device_id text,            -- Strict 1-member-per-device lock (nullable when reset by executive)
   created_at timestamptz default now() not null
 );
+
+alter table public.members
+  add column if not exists bound_device_id text;
+
+-- Guardrail: One physical device can be bound to at most one member
+create unique index if not exists one_member_per_device
+on public.members (bound_device_id)
+where (bound_device_id is not null);
 
 -- 3. Training Sessions (anchored to the venue GPS of the admin who starts it)
 create table if not exists public.sessions (
@@ -140,11 +149,14 @@ begin
 end;
 $$;
 
--- 2. Register or Recover Member
+-- 2. Register or Recover Member (with strict 1-member-per-device binding)
+drop function if exists public.register_or_recover_member(text, text, text);
+
 create or replace function public.register_or_recover_member(
   p_full_name text default null,
   p_identifier text default null,
-  p_level text default null
+  p_level text default null,
+  p_device_id text default null
 )
 returns table (
   id uuid,
@@ -158,7 +170,9 @@ set search_path = public
 as $$
 declare
   v_norm_id text;
+  v_device text;
   v_member public.members%rowtype;
+  v_device_owner public.members%rowtype;
 begin
   if p_identifier is null or length(trim(p_identifier)) = 0 then
     raise exception 'Please enter your phone number or matric number.';
@@ -166,17 +180,42 @@ begin
 
   -- Preserve slashes (e.g., 21/52HA001) while removing whitespace and lowercasing
   v_norm_id := lower(regexp_replace(trim(p_identifier), '\s+', '', 'g'));
+  v_device := nullif(trim(coalesce(p_device_id, '')), '');
 
   select * into v_member
   from public.members m
   where m.identifier = v_norm_id;
 
-  if found then
+  -- If this device is already bound to a member, block linking any other member to it
+  if v_device is not null then
+    select * into v_device_owner
+    from public.members m
+    where m.bound_device_id = v_device
+    limit 1;
+
+    if found and (v_member.id is null or v_device_owner.id <> v_member.id) then
+      raise exception 'This device is already linked to another member. Ask an executive to unlink it if you changed phones.';
+    end if;
+  end if;
+
+  if v_member.id is not null then
+    -- Existing member recovery: enforce 1-device binding
+    if v_device is not null then
+      if v_member.bound_device_id is not null and v_member.bound_device_id <> v_device then
+        raise exception 'This profile is already linked to another device. Ask an executive to reset your device link.';
+      elsif v_member.bound_device_id is null then
+        update public.members
+        set bound_device_id = v_device
+        where members.id = v_member.id
+        returning * into v_member;
+      end if;
+    end if;
+
     return query
     select v_member.id, v_member.full_name, v_member.identifier, v_member.level;
   elsif p_full_name is not null and length(trim(p_full_name)) > 0 and p_level is not null then
-    insert into public.members (full_name, identifier, level)
-    values (trim(p_full_name), v_norm_id, p_level)
+    insert into public.members (full_name, identifier, level, bound_device_id)
+    values (trim(p_full_name), v_norm_id, p_level, v_device)
     returning * into v_member;
 
     return query
@@ -184,6 +223,36 @@ begin
   else
     raise exception 'No profile found with that phone or matric number. Please register first.';
   end if;
+end;
+$$;
+
+-- 2b. Look up the member bound to a device (restores identity even if localStorage is cleared)
+create or replace function public.get_device_bound_member(
+  p_device_id text
+)
+returns table (
+  id uuid,
+  full_name text,
+  identifier text,
+  level text
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_device text;
+begin
+  v_device := nullif(trim(coalesce(p_device_id, '')), '');
+  if v_device is null then
+    return;
+  end if;
+
+  return query
+  select m.id, m.full_name, m.identifier, m.level
+  from public.members m
+  where m.bound_device_id = v_device
+  limit 1;
 end;
 $$;
 
@@ -212,6 +281,8 @@ set search_path = public
 as $$
 declare
   v_session public.sessions%rowtype;
+  v_member public.members%rowtype;
+  v_device text;
   v_distance double precision;
   v_accuracy_buffer double precision;
   v_earth_radius double precision := 6371000; -- meters
@@ -232,13 +303,35 @@ begin
   end if;
 
   -- Validate member exists
-  if not exists (select 1 from public.members where id = p_member_id) then
+  select * into v_member
+  from public.members
+  where id = p_member_id;
+
+  if not found then
     raise exception 'Member profile not found. Please recover or re-register your profile.';
   end if;
 
   -- Validate device ID
-  if p_device_id is null or length(trim(p_device_id)) = 0 then
+  v_device := nullif(trim(coalesce(p_device_id, '')), '');
+  if v_device is null then
     raise exception 'Device identifier missing. Please refresh the page and try again.';
+  end if;
+
+  -- Enforce permanent 1-member-per-device binding
+  if exists (
+    select 1 from public.members m
+    where m.bound_device_id = v_device
+      and m.id <> p_member_id
+  ) then
+    raise exception 'This device is linked to another member. Ask an executive to reset the device link.';
+  end if;
+
+  if v_member.bound_device_id is not null and v_member.bound_device_id <> v_device then
+    raise exception 'Your profile is linked to a different device. Ask an executive to reset your device link.';
+  elsif v_member.bound_device_id is null then
+    update public.members
+    set bound_device_id = v_device
+    where id = p_member_id;
   end if;
 
   -- Validate PIN
@@ -318,7 +411,8 @@ $$;
 
 -- Grant RPC execution to anon and authenticated roles
 grant execute on function public.get_active_session_status() to anon, authenticated;
-grant execute on function public.register_or_recover_member(text, text, text) to anon, authenticated;
+grant execute on function public.register_or_recover_member(text, text, text, text) to anon, authenticated;
+grant execute on function public.get_device_bound_member(text) to anon, authenticated;
 grant execute on function public.check_in_member(uuid, text, double precision, double precision, text, double precision) to anon, authenticated;
 grant execute on function public.get_member_active_attendance(uuid) to anon, authenticated;
 

@@ -17,6 +17,7 @@ export interface Member {
   full_name: string
   identifier: string
   level: MemberLevel
+  bound_device_id?: string | null
   created_at: string
 }
 

@@ -5,6 +5,7 @@ import {
   MapPin,
   Search,
   ShieldCheck,
+  Unlink,
   UserCheck,
 } from 'lucide-react'
 import { generateUuid } from '../../lib/device'
@@ -43,6 +44,9 @@ export function LiveRoster({
 }: LiveRosterProps) {
   const [query, setQuery] = useState('')
   const [overridingId, setOverridingId] = useState<string | null>(null)
+  const [resettingDeviceId, setResettingDeviceId] = useState<string | null>(
+    null,
+  )
   const [overrideError, setOverrideError] = useState<string | null>(null)
 
   const attendanceByMemberId = useMemo(() => {
@@ -103,6 +107,28 @@ export function LiveRoster({
     }
   }
 
+  const handleResetDevice = async (memberId: string) => {
+    setOverrideError(null)
+    setResettingDeviceId(memberId)
+    try {
+      const { error } = await supabase
+        .from('members')
+        .update({ bound_device_id: null })
+        .eq('id', memberId)
+
+      if (error) {
+        setOverrideError(error.message)
+        return
+      }
+
+      onManualOverrideSuccess()
+    } catch {
+      setOverrideError('Failed to reset device link. Please try again.')
+    } finally {
+      setResettingDeviceId(null)
+    }
+  }
+
   return (
     <section className="rounded-2xl border border-hairline bg-surface">
       <div className="flex flex-col gap-3 border-b border-hairline p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -147,6 +173,8 @@ export function LiveRoster({
             const record = attendanceByMemberId.get(member.id)
             const isManual = Boolean(record?.overridden_by)
             const isOverriding = overridingId === member.id
+            const isResettingDevice = resettingDeviceId === member.id
+            const hasBoundDevice = Boolean(member.bound_device_id)
 
             return (
               <div
@@ -175,7 +203,24 @@ export function LiveRoster({
                   </p>
                 </div>
 
-                <div className="shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  {hasBoundDevice && (
+                    <button
+                      type="button"
+                      disabled={isResettingDevice}
+                      onClick={() => void handleResetDevice(member.id)}
+                      title="Unlink member's phone so they can recover on a new device"
+                      className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:border-brand-orange/40 hover:bg-tint-orange hover:text-[#B85E00] active:scale-[0.98] transition-all disabled:opacity-60"
+                    >
+                      {isResettingDevice ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Unlink className="h-3.5 w-3.5" />
+                      )}
+                      <span className="hidden sm:inline">Reset Device</span>
+                    </button>
+                  )}
+
                   {record ? (
                     isManual ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-tint-orange px-2.5 py-1 text-xs font-semibold text-[#B85E00]">

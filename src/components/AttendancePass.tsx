@@ -3,7 +3,6 @@ import { formatMemberLevel, type AttendancePassData } from '../types/database'
 
 interface AttendancePassProps {
   pass: AttendancePassData
-  onSwitchAccount?: () => void
 }
 
 function formatSessionDate(dateStr: string): string {
@@ -28,7 +27,7 @@ function formatCheckInTime(isoString: string): string {
   })
 }
 
-export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
+export function AttendancePass({ pass }: AttendancePassProps) {
   const isOpen = pass.level === 'Varsity'
 
   return (
@@ -133,17 +132,9 @@ export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
         </div>
       </div>
 
-      {onSwitchAccount && (
-        <div className="text-center">
-          <button
-            type="button"
-            onClick={onSwitchAccount}
-            className="text-xs font-medium text-ink-muted underline-offset-4 hover:text-ink hover:underline"
-          >
-            Not {pass.full_name.split(' ')[0]}? Switch account
-          </button>
-        </div>
-      )}
+      <p className="text-center text-xs text-ink-muted">
+        This device is locked to your profile for this session.
+      </p>
     </section>
   )
 }
