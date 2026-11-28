@@ -1,5 +1,5 @@
 import { CheckCircle2, MapPin, ShieldCheck } from 'lucide-react'
-import type { AttendancePassData } from '../types/database'
+import { formatMemberLevel, type AttendancePassData } from '../types/database'
 
 interface AttendancePassProps {
   pass: AttendancePassData
@@ -29,11 +29,17 @@ function formatCheckInTime(isoString: string): string {
 }
 
 export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
-  const isVarsity = pass.level === 'Varsity'
+  const isOpen = pass.level === 'Varsity'
 
   return (
     <section aria-label="Digital Attendance Pass" className="space-y-4">
-      <div className="overflow-hidden rounded-2xl border border-hairline border-t-4 border-t-brand-blue bg-surface">
+      <div className="overflow-hidden rounded-2xl border border-hairline bg-surface">
+        {/* Dual-tone Brand Top Accent Strip (Blue + subtle UILDC Orange) */}
+        <div className="flex h-1.5 w-full" aria-hidden="true">
+          <div className="w-3/4 bg-brand-blue" />
+          <div className="w-1/4 bg-brand-orange" />
+        </div>
+
         {/* Top Confirmation Banner */}
         <div className="flex items-center justify-between border-b border-hairline px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -53,13 +59,13 @@ export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
 
           <span
             className={[
-              'inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold',
-              isVarsity
-                ? 'bg-tint-orange text-brand-orange'
-                : 'bg-tint-blue text-brand-blue',
+              'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+              isOpen
+                ? 'border-brand-orange/30 bg-tint-orange text-[#B85E00]'
+                : 'border-brand-blue/20 bg-tint-blue text-brand-blue',
             ].join(' ')}
           >
-            {pass.level}
+            {formatMemberLevel(pass.level)}
           </span>
         </div>
 
@@ -105,7 +111,7 @@ export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
         </div>
 
         {/* Footer Verification Strip */}
-        <div className="flex items-center justify-between border-t border-hairline bg-canvas/60 px-5 py-3 text-xs text-ink-muted">
+        <div className="flex items-center justify-between border-t border-brand-orange/15 bg-tint-orange/60 px-5 py-3 text-xs text-ink-muted">
           {pass.is_manual_override ? (
             <span className="inline-flex items-center gap-1.5 font-medium text-[#B85E00]">
               <ShieldCheck className="h-3.5 w-3.5 text-brand-orange" />
@@ -123,7 +129,7 @@ export function AttendancePass({ pass, onSwitchAccount }: AttendancePassProps) {
               )}
             </span>
           )}
-          <span className="font-medium text-ink-muted">UILDC</span>
+          <span className="font-semibold text-[#B85E00]">UILDC</span>
         </div>
       </div>
 

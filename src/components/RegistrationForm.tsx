@@ -1,7 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { Loader2, UserCheck, UserPlus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import type { MemberLevel, MemberProfile } from '../types/database'
+import {
+  formatMemberLevel,
+  type MemberLevel,
+  type MemberProfile,
+} from '../types/database'
 
 interface RegistrationFormProps {
   onSuccess: (profile: MemberProfile) => void
@@ -134,6 +138,7 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
               >
                 {(['Novice', 'Varsity'] as const).map((option) => {
                   const selected = level === option
+                  const isOpen = option === 'Varsity'
                   return (
                     <button
                       key={option}
@@ -145,11 +150,13 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
                       className={[
                         'rounded-lg py-2 text-sm font-semibold transition-all active:scale-[0.98]',
                         selected
-                          ? 'bg-tint-blue text-brand-blue border border-brand-blue/25'
+                          ? isOpen
+                            ? 'bg-tint-orange text-[#B85E00] border border-brand-orange/35'
+                            : 'bg-tint-blue text-brand-blue border border-brand-blue/25'
                           : 'text-ink-muted hover:text-ink border border-transparent',
                       ].join(' ')}
                     >
-                      {option}
+                      {formatMemberLevel(option)}
                     </button>
                   )
                 })}

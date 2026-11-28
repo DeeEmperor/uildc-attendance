@@ -9,10 +9,11 @@ import {
 } from 'lucide-react'
 import { generateUuid } from '../../lib/device'
 import { supabase } from '../../lib/supabase'
-import type {
-  AttendanceRecord,
-  Member,
-  TrainingSession,
+import {
+  formatMemberLevel,
+  type AttendanceRecord,
+  type Member,
+  type TrainingSession,
 } from '../../types/database'
 
 interface LiveRosterProps {
@@ -159,13 +160,13 @@ export function LiveRoster({
                     </span>
                     <span
                       className={[
-                        'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                        'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
                         member.level === 'Varsity'
-                          ? 'bg-tint-orange text-brand-orange'
-                          : 'bg-tint-blue text-brand-blue',
+                          ? 'border-brand-orange/30 bg-tint-orange text-[#B85E00]'
+                          : 'border-brand-blue/20 bg-tint-blue text-brand-blue',
                       ].join(' ')}
                     >
-                      {member.level}
+                      {formatMemberLevel(member.level)}
                     </span>
                   </div>
                   <p className="mt-0.5 truncate text-xs text-ink-muted tabular-nums">

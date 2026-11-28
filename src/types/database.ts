@@ -1,5 +1,9 @@
 export type MemberLevel = 'Novice' | 'Varsity'
 
+export function formatMemberLevel(level: MemberLevel): 'Novice' | 'Open' {
+  return level === 'Varsity' ? 'Open' : 'Novice'
+}
+
 export type SessionType = 'Wednesday Theory' | 'Saturday Spar'
 
 export interface AdminProfile {

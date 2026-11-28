@@ -1,8 +1,10 @@
+import { formatMemberLevel, type MemberLevel } from '../types/database'
+
 export interface AnalyticsRow {
   memberId: string
   fullName: string
   identifier: string
-  level: 'Novice' | 'Varsity'
+  level: MemberLevel
   wedCount: number
   satCount: number
   totalCount: number
@@ -39,7 +41,7 @@ export function exportAnalyticsToCsv(
       [
         row.fullName,
         row.identifier,
-        row.level,
+        formatMemberLevel(row.level),
         row.wedCount,
         row.satCount,
         row.totalCount,

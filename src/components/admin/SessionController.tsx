@@ -197,7 +197,12 @@ export function SessionController({
 
   return (
     <>
-      <section className="rounded-2xl border border-hairline bg-surface p-5 sm:p-6">
+      <section
+        className={[
+          'rounded-2xl border border-hairline bg-surface p-5 sm:p-6',
+          activeSession ? 'border-t-4 border-t-brand-orange' : '',
+        ].join(' ')}
+      >
         {!activeSession ? (
           <div className="space-y-5">
             <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
@@ -396,8 +401,8 @@ export function SessionController({
 
             {/* Massive Lecture-Hall PIN + Live Headcount */}
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-hairline bg-canvas px-5 py-4">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+              <div className="rounded-xl border border-brand-orange/25 bg-tint-orange/65 px-5 py-4">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#B85E00]">
                   4-Digit Session PIN
                 </p>
                 <p className="mt-1 text-5xl font-bold tracking-[0.18em] text-ink tabular-nums sm:text-6xl">

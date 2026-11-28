@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react'
 import { exportAnalyticsToCsv, type AnalyticsRow } from '../../lib/csv'
-import type {
-  AttendanceRecord,
-  Member,
-  MemberLevel,
-  TrainingSession,
+import {
+  formatMemberLevel,
+  type AttendanceRecord,
+  type Member,
+  type MemberLevel,
+  type TrainingSession,
 } from '../../types/database'
 
 interface AnalyticsTableProps {
@@ -136,6 +137,7 @@ export function AnalyticsTable({
           >
             {(['All', 'Novice', 'Varsity'] as const).map((option) => {
               const selected = levelFilter === option
+              const isOpen = option === 'Varsity'
               return (
                 <button
                   key={option}
@@ -144,11 +146,13 @@ export function AnalyticsTable({
                   className={[
                     'rounded-lg px-3 py-1 text-xs font-semibold transition-all',
                     selected
-                      ? 'bg-tint-blue text-brand-blue border border-brand-blue/25'
+                      ? isOpen
+                        ? 'bg-tint-orange text-[#B85E00] border border-brand-orange/35'
+                        : 'bg-tint-blue text-brand-blue border border-brand-blue/25'
                       : 'text-ink-muted hover:text-ink border border-transparent',
                   ].join(' ')}
                 >
-                  {option}
+                  {option === 'All' ? 'All' : formatMemberLevel(option)}
                 </button>
               )
             })}
@@ -258,13 +262,13 @@ export function AnalyticsTable({
                   <td className="px-4 py-3">
                     <span
                       className={[
-                        'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                        'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
                         row.level === 'Varsity'
-                          ? 'bg-tint-orange text-brand-orange'
-                          : 'bg-tint-blue text-brand-blue',
+                          ? 'border-brand-orange/30 bg-tint-orange text-[#B85E00]'
+                          : 'border-brand-blue/20 bg-tint-blue text-brand-blue',
                       ].join(' ')}
                     >
-                      {row.level}
+                      {formatMemberLevel(row.level)}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right font-medium text-ink tabular-nums">

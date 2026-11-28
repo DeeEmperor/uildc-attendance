@@ -30,12 +30,13 @@ import {
   setStoredMemberProfile,
 } from '../lib/storage'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import type {
-  ActiveSessionStatus,
-  AttendancePassData,
-  CheckInRpcResult,
-  MemberActiveAttendanceResult,
-  MemberProfile,
+import {
+  formatMemberLevel,
+  type ActiveSessionStatus,
+  type AttendancePassData,
+  type CheckInRpcResult,
+  type MemberActiveAttendanceResult,
+  type MemberProfile,
 } from '../types/database'
 
 type GpsState =
@@ -474,7 +475,12 @@ export function CheckInPage() {
             </div>
 
             {/* Check-In Card */}
-            <div className="rounded-2xl border border-hairline bg-surface p-5 space-y-5">
+            <div
+              className={[
+                'rounded-2xl border border-hairline bg-surface p-5 space-y-5',
+                activeSession ? 'border-t-[3px] border-t-brand-orange' : '',
+              ].join(' ')}
+            >
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium uppercase tracking-wider text-ink-muted">
@@ -482,13 +488,13 @@ export function CheckInPage() {
                   </span>
                   <span
                     className={[
-                      'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
                       profile.level === 'Varsity'
-                        ? 'bg-tint-orange text-brand-orange'
-                        : 'bg-tint-blue text-brand-blue',
+                        ? 'border-brand-orange/30 bg-tint-orange text-[#B85E00]'
+                        : 'border-brand-blue/20 bg-tint-blue text-brand-blue',
                     ].join(' ')}
                   >
-                    {profile.level}
+                    {formatMemberLevel(profile.level)}
                   </span>
                 </div>
 
