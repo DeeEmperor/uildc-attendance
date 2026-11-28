@@ -25,10 +25,15 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
     setError(null)
 
     const trimmedId = identifier.trim()
+    const digitsOnly = trimmedId.replace(/\D/g, '')
     const trimmedName = fullName.trim()
 
     if (!trimmedId) {
-      setError('Enter your phone number or matric number.')
+      setError('Enter your phone number.')
+      return
+    }
+    if (digitsOnly.length < 10 || digitsOnly.length > 15) {
+      setError('Enter a valid phone number (e.g. 08012345678).')
       return
     }
     if (mode === 'register' && trimmedName.length < 2) {
@@ -94,7 +99,7 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
         <p className="text-sm text-ink-muted">
           {mode === 'register'
             ? 'Set up your profile once for 3-second training check-ins.'
-            : 'Enter the phone or matric number you registered with.'}
+            : 'Enter the phone number you registered with.'}
         </p>
       </div>
 
@@ -127,17 +132,18 @@ export function RegistrationForm({ onSuccess }: RegistrationFormProps) {
               htmlFor="member-identifier"
               className="block text-[11px] font-medium uppercase tracking-wider text-ink-muted"
             >
-              Phone or Matric Number
+              Phone Number
             </label>
             <input
               id="member-identifier"
-              type="text"
-              autoComplete="username"
-              placeholder="e.g. 08012345678 or 21/52HA001"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              placeholder="e.g. 08012345678"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
               disabled={submitting}
-              className="mt-1 w-full bg-transparent text-[15px] text-ink placeholder:text-[#AEAEB2] outline-none"
+              className="mt-1 w-full bg-transparent text-[15px] text-ink tabular-nums placeholder:text-[#AEAEB2] outline-none"
             />
           </div>
 

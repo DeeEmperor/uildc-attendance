@@ -149,7 +149,7 @@ export function LiveRoster({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search name or phone/matric…"
+            placeholder="Search name or phone number…"
             className="w-full rounded-xl border border-hairline bg-canvas py-2 pl-9 pr-3 text-sm text-ink placeholder:text-[#AEAEB2] outline-none focus:border-brand-blue focus:bg-surface focus:ring-2 focus:ring-brand-blue/15"
           />
         </div>

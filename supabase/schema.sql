@@ -14,7 +14,7 @@ create table if not exists public.admins (
 create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
   full_name text not null,
-  identifier text unique not null, -- Normalized phone number or matric number
+  identifier text unique not null, -- Normalized phone number
   level text check (level in ('Novice', 'Varsity')) not null,
   bound_device_id text,            -- Strict 1-member-per-device lock (nullable when reset by executive)
   created_at timestamptz default now() not null
@@ -175,11 +175,18 @@ declare
   v_device_owner public.members%rowtype;
 begin
   if p_identifier is null or length(trim(p_identifier)) = 0 then
-    raise exception 'Please enter your phone number or matric number.';
+    raise exception 'Please enter your phone number.';
   end if;
 
-  -- Preserve slashes (e.g., 21/52HA001) while removing whitespace and lowercasing
-  v_norm_id := lower(regexp_replace(trim(p_identifier), '\s+', '', 'g'));
+  -- Strip non-digits and normalize Nigerian +234/234 numbers to standard 0XXXXXXXXXX
+  v_norm_id := regexp_replace(trim(p_identifier), '\D', '', 'g');
+  if length(v_norm_id) = 13 and left(v_norm_id, 3) = '234' then
+    v_norm_id := '0' || substring(v_norm_id from 4);
+  end if;
+
+  if length(v_norm_id) < 10 or length(v_norm_id) > 15 then
+    raise exception 'Please enter a valid phone number.';
+  end if;
   v_device := nullif(trim(coalesce(p_device_id, '')), '');
 
   select * into v_member
@@ -221,7 +228,7 @@ begin
     return query
     select v_member.id, v_member.full_name, v_member.identifier, v_member.level;
   else
-    raise exception 'No profile found with that phone or matric number. Please register first.';
+    raise exception 'No profile found with that phone number. Please register first.';
   end if;
 end;
 $$;

@@ -27,7 +27,7 @@ export function exportAnalyticsToCsv(
   const totalSessions = totalWedSessions + totalSatSessions
   const headers = [
     'Full Name',
-    'Phone / Matric',
+    'Phone Number',
     'Level',
     `Wednesday Theory (/${totalWedSessions})`,
     `Saturday Spar (/${totalSatSessions})`,
