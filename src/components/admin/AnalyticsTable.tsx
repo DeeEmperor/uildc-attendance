@@ -256,7 +256,9 @@ export function AnalyticsTable({
                   <td className="px-5 py-3">
                     <div className="font-semibold text-ink">{row.fullName}</div>
                     <div className="text-xs text-ink-muted tabular-nums">
-                      {row.identifier}
+                      {row.identifier.startsWith('manual-')
+                        ? 'No phone recorded'
+                        : row.identifier}
                     </div>
                   </td>
                   <td className="px-4 py-3">

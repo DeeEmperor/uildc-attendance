@@ -40,7 +40,7 @@ export function exportAnalyticsToCsv(
     ...rows.map((row) =>
       [
         row.fullName,
-        row.identifier,
+        row.identifier.startsWith('manual-') ? '' : row.identifier,
         formatMemberLevel(row.level),
         row.wedCount,
         row.satCount,

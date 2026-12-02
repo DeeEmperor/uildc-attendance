@@ -10,6 +10,7 @@ import {
 import { AnalyticsTable } from '../components/admin/AnalyticsTable'
 import { LiveRoster } from '../components/admin/LiveRoster'
 import { SessionController } from '../components/admin/SessionController'
+import { SessionHistory } from '../components/admin/SessionHistory'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import type {
   AdminProfile,
@@ -53,6 +54,9 @@ export function AdminPage() {
   const [members, setMembers] = useState<Member[]>([])
   const [sessions, setSessions] = useState<TrainingSession[]>([])
   const [allAttendance, setAllAttendance] = useState<AttendanceRecord[]>([])
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
+    null,
+  )
   const [dataLoading, setDataLoading] = useState(false)
   const [dataError, setDataError] = useState<string | null>(null)
 
@@ -226,6 +230,16 @@ export function AdminPage() {
     () => sessions.find((s) => s.is_active) ?? null,
     [sessions],
   )
+
+  const effectiveSelectedSessionId = useMemo(() => {
+    if (
+      selectedSessionId &&
+      sessions.some((s) => s.id === selectedSessionId)
+    ) {
+      return selectedSessionId
+    }
+    return activeSession?.id ?? sessions[0]?.id ?? null
+  }, [selectedSessionId, sessions, activeSession])
 
   const activeAttendance = useMemo(() => {
     if (!activeSession) return []
@@ -441,17 +455,27 @@ export function AdminPage() {
         />
 
         <LiveRoster
-          activeSession={activeSession}
+          sessions={sessions}
+          selectedSessionId={effectiveSelectedSessionId}
+          onSelectSession={setSelectedSessionId}
           members={members}
-          activeAttendance={activeAttendance}
+          allAttendance={allAttendance}
           currentAdminId={authSession.user.id}
-          onManualOverrideSuccess={() => void loadDashboardData()}
+          onDataChanged={() => void loadDashboardData()}
         />
 
         <AnalyticsTable
           members={members}
           sessions={sessions}
           allAttendance={allAttendance}
+        />
+
+        <SessionHistory
+          sessions={sessions}
+          allAttendance={allAttendance}
+          selectedSessionId={effectiveSelectedSessionId}
+          onSelectSession={setSelectedSessionId}
+          onSessionDeleted={() => void loadDashboardData()}
         />
       </main>
     </div>
