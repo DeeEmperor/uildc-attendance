@@ -6,6 +6,7 @@ export interface AnalyticsRow {
   identifier: string
   level: MemberLevel
   wedCount: number
+  friCount: number
   satCount: number
   totalCount: number
   attendancePercent: number
@@ -22,14 +23,16 @@ function escapeCsvCell(value: string | number): string {
 export function exportAnalyticsToCsv(
   rows: AnalyticsRow[],
   totalWedSessions: number,
+  totalFriSessions: number,
   totalSatSessions: number,
 ): void {
-  const totalSessions = totalWedSessions + totalSatSessions
+  const totalSessions = totalWedSessions + totalFriSessions + totalSatSessions
   const headers = [
     'Full Name',
     'Phone Number',
     'Level',
     `Wednesday Theory (/${totalWedSessions})`,
+    `Friday PS (/${totalFriSessions})`,
     `Saturday Spar (/${totalSatSessions})`,
     `Total Attended (/${totalSessions})`,
     'Attendance %',
@@ -43,6 +46,7 @@ export function exportAnalyticsToCsv(
         row.identifier.startsWith('manual-') ? '' : row.identifier,
         formatMemberLevel(row.level),
         row.wedCount,
+        row.friCount,
         row.satCount,
         row.totalCount,
         `${row.attendancePercent.toFixed(1)}%`,

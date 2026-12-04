@@ -20,6 +20,7 @@ type SortKey =
   | 'fullName'
   | 'level'
   | 'wedCount'
+  | 'friCount'
   | 'satCount'
   | 'totalCount'
   | 'attendancePercent'
@@ -33,51 +34,68 @@ export function AnalyticsTable({
   const [sortKey, setSortKey] = useState<SortKey>('attendancePercent')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
 
-  const { rows, totalWedSessions, totalSatSessions } = useMemo(() => {
-    const sessionTypeById = new Map<string, TrainingSession['session_type']>()
-    let wedTotal = 0
-    let satTotal = 0
+  const { rows, totalWedSessions, totalFriSessions, totalSatSessions } =
+    useMemo(() => {
+      const sessionTypeById = new Map<string, TrainingSession['session_type']>()
+      let wedTotal = 0
+      let friTotal = 0
+      let satTotal = 0
 
-    for (const s of sessions) {
-      sessionTypeById.set(s.id, s.session_type)
-      if (s.session_type === 'Wednesday Theory') wedTotal += 1
-      if (s.session_type === 'Saturday Spar') satTotal += 1
-    }
-
-    const totalSessions = wedTotal + satTotal
-    const countsByMember = new Map<string, { wed: number; sat: number }>()
-
-    for (const record of allAttendance) {
-      const sType = sessionTypeById.get(record.session_id)
-      if (!sType) continue
-      const existing = countsByMember.get(record.member_id) ?? { wed: 0, sat: 0 }
-      if (sType === 'Wednesday Theory') existing.wed += 1
-      if (sType === 'Saturday Spar') existing.sat += 1
-      countsByMember.set(record.member_id, existing)
-    }
-
-    const computed: AnalyticsRow[] = members.map((member) => {
-      const counts = countsByMember.get(member.id) ?? { wed: 0, sat: 0 }
-      const total = counts.wed + counts.sat
-      const pct = totalSessions > 0 ? (total / totalSessions) * 100 : 0
-      return {
-        memberId: member.id,
-        fullName: member.full_name,
-        identifier: member.identifier,
-        level: member.level,
-        wedCount: counts.wed,
-        satCount: counts.sat,
-        totalCount: total,
-        attendancePercent: pct,
+      for (const s of sessions) {
+        sessionTypeById.set(s.id, s.session_type)
+        if (s.session_type === 'Wednesday Theory') wedTotal += 1
+        if (s.session_type === 'Friday PS') friTotal += 1
+        if (s.session_type === 'Saturday Spar') satTotal += 1
       }
-    })
 
-    return {
-      rows: computed,
-      totalWedSessions: wedTotal,
-      totalSatSessions: satTotal,
-    }
-  }, [members, sessions, allAttendance])
+      const totalSessions = wedTotal + friTotal + satTotal
+      const countsByMember = new Map<
+        string,
+        { wed: number; fri: number; sat: number }
+      >()
+
+      for (const record of allAttendance) {
+        const sType = sessionTypeById.get(record.session_id)
+        if (!sType) continue
+        const existing = countsByMember.get(record.member_id) ?? {
+          wed: 0,
+          fri: 0,
+          sat: 0,
+        }
+        if (sType === 'Wednesday Theory') existing.wed += 1
+        if (sType === 'Friday PS') existing.fri += 1
+        if (sType === 'Saturday Spar') existing.sat += 1
+        countsByMember.set(record.member_id, existing)
+      }
+
+      const computed: AnalyticsRow[] = members.map((member) => {
+        const counts = countsByMember.get(member.id) ?? {
+          wed: 0,
+          fri: 0,
+          sat: 0,
+        }
+        const total = counts.wed + counts.fri + counts.sat
+        const pct = totalSessions > 0 ? (total / totalSessions) * 100 : 0
+        return {
+          memberId: member.id,
+          fullName: member.full_name,
+          identifier: member.identifier,
+          level: member.level,
+          wedCount: counts.wed,
+          friCount: counts.fri,
+          satCount: counts.sat,
+          totalCount: total,
+          attendancePercent: pct,
+        }
+      })
+
+      return {
+        rows: computed,
+        totalWedSessions: wedTotal,
+        totalFriSessions: friTotal,
+        totalSatSessions: satTotal,
+      }
+    }, [members, sessions, allAttendance])
 
   const visibleRows = useMemo(() => {
     const filtered =
@@ -124,8 +142,10 @@ export function AnalyticsTable({
             Attendance Analytics
           </h2>
           <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
-            {totalWedSessions} Wed Theory • {totalSatSessions} Sat Spar •{' '}
-            {totalWedSessions + totalSatSessions} Total Sessions
+            {totalWedSessions} Wed Theory • {totalFriSessions} Fri PS •{' '}
+            {totalSatSessions} Sat Spar •{' '}
+            {totalWedSessions + totalFriSessions + totalSatSessions} Total
+            Sessions
           </p>
         </div>
 
@@ -165,6 +185,7 @@ export function AnalyticsTable({
               exportAnalyticsToCsv(
                 visibleRows,
                 totalWedSessions,
+                totalFriSessions,
                 totalSatSessions,
               )
             }
@@ -210,6 +231,15 @@ export function AnalyticsTable({
               <th className="px-4 py-3 text-right">
                 <button
                   type="button"
+                  onClick={() => handleSort('friCount')}
+                  className="inline-flex items-center gap-1 hover:text-ink"
+                >
+                  Fri (PS) {renderSortIcon('friCount')}
+                </button>
+              </th>
+              <th className="px-4 py-3 text-right">
+                <button
+                  type="button"
                   onClick={() => handleSort('satCount')}
                   className="inline-flex items-center gap-1 hover:text-ink"
                 >
@@ -241,7 +271,7 @@ export function AnalyticsTable({
             {visibleRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   className="px-5 py-10 text-center text-sm text-ink-muted"
                 >
                   No attendance data available for this filter.
@@ -275,6 +305,9 @@ export function AnalyticsTable({
                   </td>
                   <td className="px-4 py-3 text-right font-medium text-ink tabular-nums">
                     {row.wedCount}
+                  </td>
+                  <td className="px-4 py-3 text-right font-medium text-ink tabular-nums">
+                    {row.friCount}
                   </td>
                   <td className="px-4 py-3 text-right font-medium text-ink tabular-nums">
                     {row.satCount}

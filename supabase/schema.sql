@@ -19,7 +19,7 @@ create table if not exists public.members (
   bound_device_id text,            -- Strict 1-member-per-device lock (nullable when reset by executive)
   created_at timestamptz default now() not null
 );
-
+A
 alter table public.members
   add column if not exists bound_device_id text;
 
@@ -32,7 +32,7 @@ where (bound_device_id is not null);
 create table if not exists public.sessions (
   id uuid primary key default gen_random_uuid(),
   session_date date default current_date not null,
-  session_type text check (session_type in ('Wednesday Theory', 'Saturday Spar')) not null,
+  session_type text check (session_type in ('Wednesday Theory', 'Friday PS', 'Saturday Spar')) not null,
   pin_code text not null,
   venue_lat double precision not null,
   venue_lng double precision not null,
@@ -41,6 +41,13 @@ create table if not exists public.sessions (
   created_by uuid references auth.users(id) default auth.uid(),
   created_at timestamptz default now() not null
 );
+
+-- Ensure existing databases allow Friday PS without touching existing rows
+alter table public.sessions
+  drop constraint if exists sessions_session_type_check;
+alter table public.sessions
+  add constraint sessions_session_type_check
+  check (session_type in ('Wednesday Theory', 'Friday PS', 'Saturday Spar'));
 
 -- Guardrail: Prevent two executives from starting overlapping active sessions
 create unique index if not exists one_active_session_at_a_time

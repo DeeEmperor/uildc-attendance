@@ -728,8 +728,12 @@ export function CheckInPage() {
                       Check-in opens when an executive starts{' '}
                       <strong className="font-medium text-ink">
                         Wednesday Theory
-                      </strong>{' '}
-                      or{' '}
+                      </strong>
+                      ,{' '}
+                      <strong className="font-medium text-ink">
+                        Friday PS
+                      </strong>
+                      , or{' '}
                       <strong className="font-medium text-ink">
                         Saturday Spar
                       </strong>

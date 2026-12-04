@@ -30,8 +30,9 @@ const RADIUS_OPTIONS = [
 
 function getDefaultSessionType(): SessionType {
   const day = new Date().getDay()
-  // Friday (5) or Saturday (6) -> Saturday Spar; otherwise Wednesday Theory
-  return day === 5 || day === 6 ? 'Saturday Spar' : 'Wednesday Theory'
+  if (day === 5) return 'Friday PS'
+  if (day === 6) return 'Saturday Spar'
+  return 'Wednesday Theory'
 }
 
 function generateFourDigitPin(): string {
@@ -229,10 +230,11 @@ export function SessionController({
                 <div
                   role="radiogroup"
                   aria-label="Training session type"
-                  className="grid flex-1 grid-cols-2 gap-1 rounded-xl border border-hairline bg-canvas p-1"
+                  className="grid flex-1 grid-cols-1 gap-1 rounded-xl border border-hairline bg-canvas p-1 sm:grid-cols-3"
                 >
-                  {(['Wednesday Theory', 'Saturday Spar'] as const).map(
-                    (type) => {
+                  {(
+                    ['Wednesday Theory', 'Friday PS', 'Saturday Spar'] as const
+                  ).map((type) => {
                       const selected = sessionType === type
                       return (
                         <button
